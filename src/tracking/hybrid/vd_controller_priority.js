@@ -44,15 +44,32 @@ function queryAbi(target) {
         if (instruction.mnemonic === 'ret') break;
     }
     if (instructions.at(-1).mnemonic !== 'ret') return false;
-    const saves = {};
-    for (const i of instructions.slice(0, 8)) {
-        const m = match(i, 'mov', '([xw][0-9]+), ([xw][012])');
-        if (m) saves[m[2]] = m[1];
+    // Follow argument copies until control flow changes. Compiler prologues vary in length.
+    const argumentsByRegister = new Map([['0', 'x0'], ['1', 'w1'], ['2', 'x2']]);
+    for (const i of instructions) {
+        if (/^(bl|blr|b|b\..+|cbz|cbnz|tbz|tbnz|ret|br)$/.test(i.mnemonic)) break;
+        const m = match(i, 'mov', '([xw][0-9]+), ([xw][0-9]+)');
+        if (m) {
+            const argument = argumentsByRegister.get(m[2].slice(1));
+            argumentsByRegister.delete(m[1].slice(1));
+            if (argument && m[1][0] === argument[0] && m[2][0] === argument[0])
+                argumentsByRegister.set(m[1].slice(1), argument);
+            continue;
+        }
+        if (/^(stp|str)$/.test(i.mnemonic) && i.opStr.includes('[sp')) continue;
+        if (/^(nop|paciasp|pacibsp|bti)$/.test(i.mnemonic)) continue;
+        if (!/^(mov|add|sub)$/.test(i.mnemonic)) return false;
+        const destination = i.opStr.match(/^([xw][0-9]+|sp), /);
+        if (!destination) return false;
+        argumentsByRegister.delete(destination[1].slice(1));
     }
+    const saves = {};
+    for (const [register, argument] of argumentsByRegister)
+        if (/^(19|2[0-8])$/.test(register)) saves[argument] = argument[0] + register;
     if (!/^x(?:19|2[0-8])$/.test(saves.x0) || !/^x(?:19|2[0-8])$/.test(saves.x2) ||
         !/^w(?:19|2[0-8])$/.test(saves.w1)) return false;
     if (new Set([saves.x0.slice(1), saves.x2.slice(1), saves.w1.slice(1)]).size !== 3) return false;
-    for (let n=8; n+8<instructions.length; n++) {
+    for (let n=0; n+8<instructions.length; n++) {
         const block = instructions.slice(n, n+9);
         if (!match(block[0], 'ldr', 'x0, \\[' + saves.x0 + ', #(' + number + ')\\]') ||
             !match(block[1], 'cbz', 'x0, #(0x[0-9a-f]+)')) continue;
