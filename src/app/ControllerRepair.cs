@@ -10,6 +10,7 @@ internal static class ControllerRepair
         if (code == 0 && Regex.IsMatch(text, @"(?m)^\d+ CONTROLLER_PAIR_VALID [1-9]\d*\r?$"))
             return "ControllerRepairReady";
         if (text.Contains("CONTROLLER_RECOVERY_BUSY", StringComparison.Ordinal)) return "ControllerRepairBusy";
+        if (text.Contains("CONTROLLER_MISSING", StringComparison.Ordinal)) throw new IOException(Loc.Get("ControllerRepairWakeBoth"));
         var key = text.Contains("QFT_CONTROLLER_REPAIR root_required", StringComparison.Ordinal) ? "MicrophoneRepairRootRequired"
             : text.Contains("QFT_CONTROLLER_REPAIR unsupported", StringComparison.Ordinal) ? "ControllerRepairUnsupported" : "ControllerRepairFailed";
         throw new IOException(Loc.Get(key));

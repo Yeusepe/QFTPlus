@@ -227,6 +227,7 @@ public partial class StudioWindow : Ui.FluentWindow
         trackingRefresh?.Invoke();
         try
         {
+            if (repairingControllers) throw new IOException(Loc.Get("ControllerRepairFinishFirst"));
             await session.Start(fromModule);
             ClearNotice();
         }
@@ -689,7 +690,7 @@ public partial class StudioWindow : Ui.FluentWindow
             TrackingAction.Visibility = Visible(needsSetup);
             TrackingSwitch.Visibility = Visible(!needsSetup);
             TrackingSwitch.IsChecked = busy || session.Running;
-            TrackingSwitch.IsEnabled = session.State != "Stopping" && !recording;
+            TrackingSwitch.IsEnabled = session.State != "Stopping" && !recording && (!repairingControllers || session.Running);
             ViewCamerasButton.Visibility = Visible(session.Running && !onHeadset);
             TrackingHelp.Visibility = Visible(failed && session.HelpTarget is not null);
             TrackingHelp.Content = session.HelpCaption;

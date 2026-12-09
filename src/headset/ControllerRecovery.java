@@ -3,6 +3,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.channels.*;
 import java.util.regex.*;
 import org.json.*;
+import android.os.IBinder;
+import android.system.Os;
+import android.system.OsConstants;
 
 public final class ControllerRecovery {
     static File watchModule;
@@ -25,14 +28,17 @@ public final class ControllerRecovery {
         }
         return false;
     }
-    static boolean controllersReady(String dump) {
+    static int controllers(String dump) {
         int count=0;
+        for(String line:dump.split("\\n"))if(line.contains("Tracking Level:")&&line.contains("InHand:"))count++;
+        return count;
+    }
+    static boolean controllersReady(String dump) {
         for(String line:dump.split("\\n")) {
             if(!line.contains("Tracking Level:")||!line.contains("InHand:"))continue;
             if(!line.contains("Tracking Level: 6DOF (PosTracked=1, PosValid=1, OrientTracked=1, OrientValid=1)")||!line.contains("Valid: Yes"))return false;
-            count++;
         }
-        return count==2;
+        return controllers(dump)==2;
     }
     static String command(String text) throws Exception {
         Process p=new ProcessBuilder("timeout","8","sh","-c",text).redirectErrorStream(true).start();
@@ -40,6 +46,33 @@ public final class ControllerRecovery {
         try(InputStream input=p.getInputStream()) {byte[] block=new byte[8192];int n;while((n=input.read(block))!=-1)data.write(block,0,n);}
         if(p.waitFor()!=0)throw new IOException("Controller recovery command failed: "+text);
         return new String(data.toByteArray(),StandardCharsets.UTF_8).trim();
+    }
+    // dumpsys hands services a pipe; killing it mid-dump makes trackingservice die from SIGPIPE.
+    // A memfd never breaks, so a slow dump is abandoned without touching the service.
+    static String dump(String service,long timeoutMs) throws Exception {
+        IBinder binder=(IBinder)Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,service);
+        if(binder==null)throw new IOException("Service unavailable: "+service);
+        FileDescriptor fd=Os.memfd_create("qft-"+service+"-dump",0);
+        boolean read=false;
+        try {
+            Exception[] failure=new Exception[1];
+            Thread worker=new Thread(()->{try{binder.dump(fd,new String[0]);}catch(Exception error){failure[0]=error;}});
+            worker.setDaemon(true);worker.start();worker.join(timeoutMs);
+            if(worker.isAlive())return null;
+            if(failure[0]!=null)throw new IOException("Service dump failed: "+service,failure[0]);
+            Os.lseek(fd,0,OsConstants.SEEK_SET);
+            read=true;
+            ByteArrayOutputStream data=new ByteArrayOutputStream();
+            try(InputStream input=new FileInputStream(fd)) {byte[] block=new byte[8192];int n;while((n=input.read(block))!=-1)data.write(block,0,n);}
+            return new String(data.toByteArray(),StandardCharsets.UTF_8).trim();
+        } finally {
+            if(!read)Os.close(fd);
+        }
+    }
+    static String tracking() throws Exception {
+        String text=dump("tracking",30_000);
+        if(text==null)throw new IOException("Tracking dump timed out");
+        return text;
     }
     static String pid(String name) throws Exception {
         String value=command("pidof "+name+" || true");
@@ -64,22 +97,28 @@ public final class ControllerRecovery {
         String expected=pid("trackingservice");long end=System.nanoTime()+60_000_000_000L;int stable=0;
         while(System.nanoTime()<end) {
             sameService(expected);
-            stable=savedRoomReady(command("dumpsys tracking"))?stable+1:0;
+            stable=savedRoomReady(tracking())?stable+1:0;
             if(stable>=3)break;
             Thread.sleep(1000);
         }
         if(stable<3){log("CONTROLLER_ROOM_PENDING "+expected);return false;}
         log("CONTROLLER_ROOM_READY "+expected);
-        if(!command("dumpsys cm_wifi").contains("Any controller updating: false")){log("CONTROLLER_UPDATE_PENDING "+expected);return false;}
+        // The manager's dump and its controller OTA check take the same two locks in opposite order, so a dump
+        // can deadlock it and stop controllers from pairing. OTA transfers run outside those locks, so a dump
+        // that stays blocked means the manager is deadlocked, and only the restart below frees it.
+        String wifi=dump("cm_wifi",15_000);
+        if(wifi==null)log("CONTROLLER_MANAGER_STUCK "+expected);
+        else if(!wifi.contains("Any controller updating: false")){log("CONTROLLER_UPDATE_PENDING "+expected);return false;}
         String manager=pid("com.oculus.os.cm");
         if(!command("cat /proc/"+manager+"/cmdline").replace("\u0000", "").equals("com.oculus.os.cm"))throw new IOException("Controller manager identity changed");
         // Reconnect only after localization, so controllers import the saved-room origin.
         sameService(expected);command("kill -TERM "+manager);
         log("CONTROLLER_RECONNECT "+manager+" tracking="+expected);
-        end=System.nanoTime()+75_000_000_000L;stable=0;
+        end=System.nanoTime()+75_000_000_000L;stable=0;int seen=0;
         while(System.nanoTime()<end) {
             sameService(expected);
-            stable=controllersReady(command("dumpsys tracking"))?stable+1:0;
+            String state=tracking();seen=controllers(state);
+            stable=controllersReady(state)?stable+1:0;
             if(stable>=10) {
                 try(FileOutputStream ready=new FileOutputStream("/data/local/tmp/qft-controller-recovery-ready")) {
                     ready.write(serviceStamp(expected).getBytes(StandardCharsets.UTF_8));
@@ -88,6 +127,7 @@ public final class ControllerRecovery {
             }
             Thread.sleep(1000);
         }
+        if(seen<2)log("CONTROLLER_MISSING "+seen);
         throw new IOException("Controllers did not remain pose-valid");
     }
     static void watch(File module) throws Exception {
