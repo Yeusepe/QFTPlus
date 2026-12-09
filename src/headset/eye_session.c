@@ -20,6 +20,7 @@ static size_t command_length;
 static GMainLoop *loop;
 static FridaScript *script;
 static int trace_fd=-1, stopping, ready, restored, failed, detached, detaching, traced;
+static int startup_dependency_unavailable;
 static int attach_lock=-1;
 static volatile sig_atomic_t interrupted;
 static gint64 started, stop_at;
@@ -241,7 +242,16 @@ static void on_message(FridaScript *sender,const gchar *message,GBytes *bytes,gp
             int unsupported=!ready&&safe&&(!strcmp(reason,"Error: loaded_code_changed")||!strcmp(reason,"Error: engine_profile")||
                 !strcmp(reason,"Error: model_contract")||!strcmp(reason,"Error: baseline_mismatch")||
                 !strcmp(reason,"Error: activation_failed")||!strcmp(reason,"Error: unchanged_outputs_mismatch"));
-            failed=1;puts(unsupported?"QFT_EYES_ERROR unsupported":"QFT_EYES_ERROR model");request_stop();
+            if(!averaging && !ready && safe &&
+                !strcmp(reason,"Error: /vendor/lib64/libhexagon.so: unable to find export 'hexagon_nnInit'")) {
+                // Both clients treat "unsupported" as a completed, safe startup failure.
+                // Defer that result until restoration and session cleanup have finished.
+                startup_dependency_unavailable=1;
+            } else {
+                failed=1;
+                puts(unsupported && !startup_dependency_unavailable?"QFT_EYES_ERROR unsupported":"QFT_EYES_ERROR model");
+            }
+            request_stop();
         } else fprintf(stderr,"EYE_AGENT %s\n",message);
     } else if(!strcmp(type,"error")) {
         fprintf(stderr,"EYE_AGENT %s\n",message);
@@ -417,6 +427,10 @@ int qft_eye_session_main(int argc,char **argv) {
     if(error)failed=1;
     unlock_attachment();
     if(!restored&&!detached)failed=1;
+    if(startup_dependency_unavailable) {
+        puts(restored && !failed?"QFT_EYES_ERROR unsupported":"QFT_EYES_ERROR model");
+        failed=1;
+    }
     puts("QFT_EYES_CLOSED");
     unlink(status_path);
     fflush(stdout);flock(lock,LOCK_UN);close(lock);
