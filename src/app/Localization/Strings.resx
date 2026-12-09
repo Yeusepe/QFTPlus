@@ -4091,6 +4091,7 @@ To see this window in the headset, open the desktop in the Steam overlay.</value
   <data name="MicrophoneRepairHeading" xml:space="preserve"><value>Microphone repair</value></data>
   <data name="MicrophoneRepairOption" xml:space="preserve"><value>Fix mute after sleep</value></data>
   <data name="MicrophoneRepairAbout" xml:space="preserve"><value>Restart the headset after changes.</value></data>
+  <data name="MicrophoneRepairOptionAbout" xml:space="preserve"><value>Unmute the microphone each time the headset wakes.</value></data>
   <data name="MicrophoneRepairModuleName" xml:space="preserve"><value>QFT+ microphone repair</value></data>
   <data name="MicrophoneRepairCheck" xml:space="preserve"><value>Check headset</value></data>
   <data name="MicrophoneRepairNow" xml:space="preserve"><value>Fix microphone now</value></data>
