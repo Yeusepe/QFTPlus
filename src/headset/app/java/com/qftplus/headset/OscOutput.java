@@ -28,14 +28,13 @@ final class OscOutput implements AutoCloseable {
     private static final String[] PREFIXES = {"FT/v2/", "v2/"};
     private static final int[] BITS = {1, 2, 4, 8, 16, 32, 64, 128};
     private final AvatarParameters avatar;
-    private int probedAvatar = -1, reportedAvatar = -1, probes; private long probeAt, probeLowAt, probeDoneAt; private boolean probedHeard;
     private static final class Target {
         final byte[] value, negative; final byte[][] bits;
         float sent = Float.NaN; int sentSteps = -1, sentSign = -1;
         Target(byte[] value, byte[][] bits, byte[] negative) { this.value = value; this.bits = bits; this.negative = negative; }
     }
     private final java.util.HashMap<String, Target[]> targets = new java.util.HashMap<>();
-    private int targetsFor = Integer.MIN_VALUE;
+    private java.util.Map<String, Character> targetsFor;
     private static final byte[] FLOAT = string(",f"), TRUE = string(",T"), FALSE = string(",F"), BUNDLE = string("#bundle");
     private static final byte[][] ACTIVE = {path("ExpressionTrackingActive"), path("LipTrackingActive"), path("EyeTrackingActive")};
     private static final byte[] EYES = string("/tracking/eye/LeftRightPitchYaw"), CLOSED = string("/tracking/eye/EyesClosedAmount"), FOUR = string(",ffff");
@@ -57,7 +56,7 @@ final class OscOutput implements AutoCloseable {
         this.context = context;
         this.host = InetAddress.getByName(host); this.port = port; this.vrchat = vrchat; this.adjustments = new OutputAdjustments(adjustments);
         AvatarParameters learned = null;
-        if (vrchat) try { learned = new AvatarParameters(context, this.host); } catch (IOException e) { android.util.Log.w("QFT", "OSCQuery unavailable", e); }
+        if (vrchat) try { learned = new AvatarParameters(context, this.host, port); } catch (IOException e) { android.util.Log.w("QFT", "OSCQuery unavailable", e); }
         avatar = learned;
     }
     private static byte[] string(String text) {
@@ -81,20 +80,6 @@ final class OscOutput implements AutoCloseable {
         if (bytes.size() + address.length + 12 > 1200) { flush(); begin(); }
         out.writeInt(address.length + 8); out.write(address); out.write(string(",f")); out.writeFloat(value);
     }
-    private void flag(String path, boolean on) throws IOException {
-        byte[] address = string(path);
-        if (bytes.size() + address.length + 8 > 1200) { flush(); begin(); }
-        out.writeInt(address.length + 4); out.write(address); out.write(string(on ? ",T" : ",F"));
-    }
-    private void probe(java.util.Set<String> names, boolean high) throws IOException {
-        begin();
-        for (String name : names) for (String prefix : PREFIXES) {
-            value("/avatar/parameters/" + prefix + name, high ? 1 : 0);
-            for (int bit : BITS) flag("/avatar/parameters/" + prefix + name + bit, high);
-            flag("/avatar/parameters/" + prefix + name + "Negative", high);
-        }
-        flush();
-    }
     private Target[] targets(String name, boolean learned) {
         Target[] found = targets.get(name);
         if (found != null) return found;
@@ -102,13 +87,13 @@ final class OscOutput implements AutoCloseable {
         for (String prefix : PREFIXES) {
             String address = prefix + name;
             if (!learned) { list.add(new Target(path(address), new byte[0][], null)); continue; }
-            Character type = avatar.present.get(address);
-            int count = 0; while (count < BITS.length && avatar.present.containsKey(address + BITS[count])) count++;
+            Character type = targetsFor.get(address);
+            int count = 0; while (count < BITS.length && Character.valueOf('T').equals(targetsFor.get(address + BITS[count]))) count++;
             boolean number = type != null && type == 'f';
             if (!number && count == 0) continue;
             byte[][] bits = new byte[count][];
             for (int i = 0; i < count; i++) bits[i] = path(address + BITS[i]);
-            list.add(new Target(number ? path(address) : null, bits, avatar.present.containsKey(address + "Negative") ? path(address + "Negative") : null));
+            list.add(new Target(number ? path(address) : null, bits, Character.valueOf('T').equals(targetsFor.get(address + "Negative")) ? path(address + "Negative") : null));
         }
         found = list.toArray(new Target[0]); targets.put(name, found); return found;
     }
@@ -168,19 +153,9 @@ final class OscOutput implements AutoCloseable {
             }
             nativeFaceActive = nativeEnabled;
             sendNs += System.nanoTime() - faceAt;
-            if (avatar != null && avatar.heard && !probedHeard && probeAt == 0 && probeLowAt == 0 && probeDoneAt != 0 && now >= probeDoneAt) probedAvatar = reportedAvatar = -1;
-            if (avatar != null && avatar.avatar != probedAvatar) { probedAvatar = avatar.avatar; probeAt = now + 1_500_000_000L; probeLowAt = probeDoneAt = 0; }
-            if (probeAt != 0 && now >= probeAt) { probedHeard = avatar.heard; avatar.learning = true; probe(values.keySet(), true); probeAt = 0; probeLowAt = now + 350_000_000L; }
-            if (probeLowAt != 0 && now >= probeLowAt) { probe(values.keySet(), false); probeLowAt = 0; probeDoneAt = now + 600_000_000L; probes++; }
-            if (probeAt != 0 || probeLowAt != 0 || (probeDoneAt != 0 && now < probeDoneAt)) return;
-            if (avatar != null) avatar.learning = false;
-            boolean learned = avatar != null && avatar.heard && probeDoneAt != 0;
-            int layout = learned ? probes : -1;
+            java.util.Map<String, Character> layout = avatar == null ? null : avatar.present;
             if (layout != targetsFor) { targets.clear(); targetsFor = layout; }
-            if (probeDoneAt != 0 && probedAvatar != reportedAvatar) {
-                reportedAvatar = probedAvatar;
-                android.util.Log.i("QFT", "VRChat avatar: " + (avatar.heard ? avatar.present.keySet().stream().filter(a -> a.contains("v2/")).count() + " face-tracking parameters" : "no reply over OSCQuery; sending defaults"));
-            }
+            boolean learned = layout != null;
             begin();
             active((nativeFlags & 1) != 0, (nativeFlags & 7) == 7);
             long t2 = System.nanoTime();

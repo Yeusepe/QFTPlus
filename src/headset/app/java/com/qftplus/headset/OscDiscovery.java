@@ -13,8 +13,14 @@ final class OscDiscovery implements AutoCloseable {
     static final class Destination {
         final String name, host, service, type;
         final int port;
+        final String queryHost;
+        final int queryPort;
         Destination(String name, String host, int port, String service, String type) {
+            this(name, host, port, service, type, null, 0);
+        }
+        Destination(String name, String host, int port, String service, String type, String queryHost, int queryPort) {
             this.name = name; this.host = host; this.port = port; this.service = service; this.type = type;
+            this.queryHost = queryHost; this.queryPort = queryPort;
         }
         String id() { return type + "/" + service; }
     }
@@ -80,7 +86,8 @@ final class OscDiscovery implements AutoCloseable {
         InetAddress from = responders.get(d.service);
         try {
             if (from != null && !onThisNetwork(InetAddress.getByName(d.host)) && onThisNetwork(from))
-                return new Destination(d.name, from.getHostAddress(), d.port, d.service, d.type);
+                return new Destination(d.name, from.getHostAddress(), d.port, d.service, d.type,
+                    d.queryHost == null ? null : from.getHostAddress(), d.queryPort);
         } catch (UnknownHostException ignored) { }
         return d;
     }
@@ -137,7 +144,8 @@ final class OscDiscovery implements AutoCloseable {
             String advertised = info.optString("OSC_IP", host);
             InetAddress address = InetAddress.getByName(advertised);
             if (reachable(Arrays.asList(address, resolved)) != address) advertised = host;
-            return new Destination(info.optString("NAME", service.getServiceName()), advertised, info.getInt("OSC_PORT"), service.getServiceName(), service.getServiceType());
+            return new Destination(info.optString("NAME", service.getServiceName()), advertised, info.getInt("OSC_PORT"),
+                service.getServiceName(), service.getServiceType(), host, service.getPort());
         } catch (Exception ignored) { return null; }
         finally { if (connection != null) connection.disconnect(); }
     }
