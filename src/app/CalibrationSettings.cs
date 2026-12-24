@@ -76,18 +76,31 @@ internal static class CalibrationSettings
 
     internal static JsonObject ReadJson(string path)
     {
+        byte[] bytes;
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return JsonNode.Parse(stream) as JsonObject ?? throw new JsonException(Loc.Get("TheFileDoesnTHoldSettings"));
+            using var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            bytes = copy.ToArray();
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return new(); }
+        // A power loss during a save can leave a file of the right size filled with zero bytes. It holds no settings.
+        if (bytes.All(b => b is 0 or (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')) return new();
+        var json = bytes.AsSpan();
+        if (json.StartsWith("\uFEFF"u8)) json = json[3..];
+        return JsonNode.Parse(json) as JsonObject ?? throw new JsonException(Loc.Get("TheFileDoesnTHoldSettings"));
     }
 
     internal static void WriteJson(string path, JsonObject data)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path+".tmp", data.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        using (var file = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, data, new JsonSerializerOptions { WriteIndented = true });
+            // The rename below can reach the disk before the data does; flushing first keeps a crash from leaving zero bytes.
+            file.Flush(flushToDisk: true);
+        }
         for (var attempt = 0; ; attempt++)
         {
             try { File.Move(path+".tmp", path, true); return; }

@@ -21,7 +21,10 @@ internal static class WorkingCopy
     internal static void RememberApp(string configPath, string executable)
     {
         if (!File.Exists(configPath)) return;
-        var settings = CalibrationSettings.ReadJson(configPath);
+        JsonObject settings;
+        // A damaged file is reported once the window opens; startup must not fail before that.
+        try { settings = CalibrationSettings.ReadJson(configPath); }
+        catch (System.Text.Json.JsonException) { return; }
         if (string.Equals(settings["studioApp"]?.GetValue<string>(), executable, Ignore)) return;
         settings["studioApp"] = executable;
         CalibrationSettings.WriteJson(configPath, settings);

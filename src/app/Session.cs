@@ -71,7 +71,7 @@ internal sealed class Session
     {
         try { return CalibrationSettings.ReadJson(path); }
         catch (JsonException error)
-        { throw new InvalidDataException(Loc.Format("IsDamagedQFTLeftItAsItIsDeleteIt", Path.GetFileName(path), error.Message), error); }
+        { throw new InvalidDataException(Loc.Format("IsDamagedQFTLeftItAsItIsDeleteIt", path, error.Message), error); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { throw new InvalidDataException(Loc.Format("QFTCouldnTReadTryAgainInAMoment", Path.GetFileName(path), error.Message), error); }
     }
