@@ -1,14 +1,26 @@
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.channels.*;
+import java.util.concurrent.*;
 import java.util.regex.*;
 import org.json.*;
+import android.content.Context;
+import android.net.MacAddress;
+import android.net.wifi.p2p.*;
+import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Looper;
 import android.system.Os;
 import android.system.OsConstants;
 
-public final class ControllerRecovery {
+public final class ControllerRecovery implements WifiP2pManager.ActionListener {
     static File watchModule;
+    static WifiP2pManager p2p;
+    static WifiP2pManager.Channel channel;
+    private final CountDownLatch done=new CountDownLatch(1);
+    private volatile boolean removed;
+    @Override public void onSuccess() { removed=true;done.countDown(); }
+    @Override public void onFailure(int reason) { log("CONTROLLER_LINK_FAILED "+reason);done.countDown(); }
     static void log(String message) { System.out.println((System.nanoTime()/1_000_000L)+" "+message); }
     static final Pattern HEAD=Pattern.compile("^Frame: v\\d+, 6DoF,.*active: true$",Pattern.MULTILINE);
     static boolean savedRoomReady(String dump) throws Exception {
@@ -84,6 +96,32 @@ public final class ControllerRecovery {
             throw new IOException("Controller recovery is disabled");
         if(!pid("trackingservice").equals(expected))throw new IOException("Tracking service changed during controller recovery");
     }
+    // A controller on the headset's Wi-Fi link repeats its address and never restarts the handshake, while a manager
+    // that restarted or lost the radio link waits for the first handshake message. Neither side gives up, so a
+    // manager restart cannot help. Removing the controller from the link makes it start the handshake again.
+    static int resetLinks() {
+        try {
+            if(channel==null) {
+                if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
+                Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
+                Context context=(Context)thread.getClass().getMethod("getSystemContext").invoke(thread);
+                HandlerThread replies=new HandlerThread("controller-link");replies.setDaemon(true);replies.start();
+                p2p=(WifiP2pManager)context.getSystemService(Context.WIFI_P2P_SERVICE);
+                channel=p2p.initialize(context,replies.getLooper(),()->channel=null);
+            }
+            BlockingQueue<WifiP2pGroup[]> reply=new ArrayBlockingQueue<>(1);
+            p2p.requestGroupInfo(channel,group->reply.offer(new WifiP2pGroup[]{group}));
+            WifiP2pGroup[] found=reply.poll(5,TimeUnit.SECONDS);
+            if(found==null||found[0]==null||!found[0].isGroupOwner())return 0;
+            int count=0;
+            for(WifiP2pDevice client:found[0].getClientList()) {
+                ControllerRecovery result=new ControllerRecovery();
+                p2p.removeClient(channel,MacAddress.fromString(client.deviceAddress),result);
+                if(result.done.await(5,TimeUnit.SECONDS)&&result.removed)count++;
+            }
+            return count;
+        } catch(Exception error) { log("CONTROLLER_LINK_FAILED "+error);return 0; }
+    }
     static boolean recover() throws Exception {
         try(FileOutputStream file=new FileOutputStream("/data/local/tmp/qft-controller-repair.lock");FileLock lock=file.getChannel().tryLock()) {
             if(lock==null){log("CONTROLLER_RECOVERY_BUSY");return false;}
@@ -109,26 +147,40 @@ public final class ControllerRecovery {
         String wifi=dump("cm_wifi",15_000);
         if(wifi==null)log("CONTROLLER_MANAGER_STUCK "+expected);
         else if(!wifi.contains("Any controller updating: false")){log("CONTROLLER_UPDATE_PENDING "+expected);return false;}
+        // After a tracking restart the manager must restart too, so controllers import the saved-room origin.
+        if(wifi!=null&&watchModule==null&&controllers(tracking())<2) {
+            log("CONTROLLER_LINK_RESET "+resetLinks());
+            if(waitForPair(expected,30,5,false)==2)return true;
+        }
         String manager=pid("com.oculus.os.cm");
         if(!command("cat /proc/"+manager+"/cmdline").replace("\u0000", "").equals("com.oculus.os.cm"))throw new IOException("Controller manager identity changed");
         // Reconnect only after localization, so controllers import the saved-room origin.
         sameService(expected);command("kill -TERM "+manager);
         log("CONTROLLER_RECONNECT "+manager+" tracking="+expected);
-        end=System.nanoTime()+75_000_000_000L;stable=0;int seen=0;
-        while(System.nanoTime()<end) {
+        int seen=waitForPair(expected,75,10,true);
+        if(seen==2)return true;
+        if(seen<0)log("CONTROLLER_MISSING "+(-seen-1));
+        throw new IOException("Controllers did not remain pose-valid");
+    }
+    // Returns 2 when both controllers stay pose-valid, -1 or -2 when zero or one controller is registered, else 0.
+    static int waitForPair(String expected,int seconds,int required,boolean resetStuckLinks) throws Exception {
+        long start=System.nanoTime(),nextReset=20;int stable=0,seen=0;
+        while(System.nanoTime()-start<seconds*1_000_000_000L) {
             sameService(expected);
             String state=tracking();seen=controllers(state);
             stable=controllersReady(state)?stable+1:0;
-            if(stable>=10) {
+            if(stable>=required) {
                 try(FileOutputStream ready=new FileOutputStream("/data/local/tmp/qft-controller-recovery-ready")) {
                     ready.write(serviceStamp(expected).getBytes(StandardCharsets.UTF_8));
                 }
-                log("CONTROLLER_PAIR_VALID "+expected);return true;
+                log("CONTROLLER_PAIR_VALID "+expected);return 2;
+            }
+            if(resetStuckLinks&&seen<2&&(System.nanoTime()-start)/1_000_000_000L>=nextReset) {
+                log("CONTROLLER_LINK_RESET "+resetLinks());nextReset+=25;
             }
             Thread.sleep(1000);
         }
-        if(seen<2)log("CONTROLLER_MISSING "+seen);
-        throw new IOException("Controllers did not remain pose-valid");
+        return seen<2?-seen-1:0;
     }
     static void watch(File module) throws Exception {
         watchModule=module;

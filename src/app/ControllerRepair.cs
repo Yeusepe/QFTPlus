@@ -34,7 +34,7 @@ internal static class ControllerRepair
                 "if [ \"$(getprop ro.product.device)\" != seacliff ]; then echo 'QFT_CONTROLLER_REPAIR unsupported'; exit 1; fi\n" +
                 $"[ \"$(sha256sum {Adb.Quote(remote)} | cut -d ' ' -f 1)\" = '{hash}' ] || exit 1\n" +
                 $"CLASSPATH={Adb.Quote(remote)} app_process /system/bin ControllerRecovery";
-            var result = await Processes.RunAsync(adb, Adb.Su(target, command), seconds: 165);
+            var result = await Processes.RunAsync(adb, Adb.Su(target, command), seconds: 210);
             Session.Log(Path.Combine(session.Root, "controller-repair.log"), result.Text);
             return Parse(result.Code, result.Text);
         }
