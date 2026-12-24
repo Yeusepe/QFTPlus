@@ -135,6 +135,9 @@ public partial class StudioWindow
         var problem = Text("", 13, live: true);
         problem.Visibility = Visibility.Collapsed;
         Page.Children.Add(problem);
+        // This comes and goes with every change, so it stays outside the page, where it cannot move the controls.
+        var pending = Muted("", live: true);
+        (pending.Margin, pending.VerticalAlignment) = (new(12, 0, 0, 0), VerticalAlignment.Center);
         JsonObject edited = new();
         var changed = new HashSet<string>();
         void Save(string key, double value)
@@ -270,14 +273,15 @@ public partial class StudioWindow
             }
             if (age < 0 || age > 2)
             {
+                pending.Text = "";
                 readout.Text = Loc.Get("WaitingForLiveValues");
                 Show(Loc.Get("NoLiveResponseFromTheQFTModuleOpenVRCFaceTracking"));
                 return;
             }
-            var pending = JsonNode.DeepEquals(data["settings"], Load()) ? "" : Loc.Get("ChangesSavedWaitingForTheModuleToApplyThem");
+            pending.Text = JsonNode.DeepEquals(data["settings"], Load()) ? "" : Loc.Get("ChangesSavedWaitingForTheModuleToApplyThem");
             if (area is null)
             {
-                Show(pending);
+                Show("");
                 return;
             }
             var inputs = data["inputs"] as JsonObject ?? new();
@@ -286,9 +290,8 @@ public partial class StudioWindow
             var missing = names.Where(name => !inputs.ContainsKey(name) || !outputs.ContainsKey(name)).ToArray();
             readout.Text = string.Join("\n", names.Except(missing).Select(name => Loc.Format("ParameterValues", Label(name), Shown(inputs, name), Shown(outputs, name)))
                 .Concat(missing.Length == 0 ? [] : [Loc.Format("NotProvidedByTheQFTModuleCheckItsEye", string.Join(", ", missing.Select(Label)))]));
-            var pupils = area == "Pupils" && data["pupilTracking"]?.GetValue<bool>() != true
-                ? Loc.Get("PupilTrackingIsOffOrHasNoFreshData") : "";
-            Show(string.Join(" ", new[] { pending, pupils }.Where(t => t.Length > 0)));
+            Show(area == "Pupils" && data["pupilTracking"]?.GetValue<bool>() != true
+                ? Loc.Get("PupilTrackingIsOffOrHasNoFreshData") : "");
         };
         adjustmentRefresh();
         Actions.Children.Add(Button(outputParameter == "*" ? Loc.Get("ResetDefaults") : Loc.Get("UseInheritedSettings"), () =>
@@ -297,6 +300,7 @@ public partial class StudioWindow
             if (Load() is { } data && targets.Count(data.Remove) > 0) CalibrationSettings.WriteJson(path, data);
             Navigate("Adjustments");
         }));
+        Actions.Children.Add(pending);
     }
 
     void Manual()
@@ -380,8 +384,7 @@ public partial class StudioWindow
             AutomationProperties.SetHelpText(enabled, busy ? Loc.Get("WaitForTheCurrentStepToFinishToChange_85f9003a") : session.Running ? Loc.Get("EyeSwapWhileTracking")
                 : on ? "" : Loc.Get("UsesStandardEyeTracking"));
             setup.Visibility = Visible(on && !File.Exists(SetupService.EyeModel(session.Root)));
-            convergence.Visibility = Visible(on);
-            actions.Visibility = Visible(on);
+            convergence.IsEnabled = on;
         };
         enabled.Click += (_, _) =>
         {
@@ -409,7 +412,7 @@ public partial class StudioWindow
             problem.Visibility = Visible(problem.Text.Length > 0);
             on.IsEnabled = settings is not null;
             on.IsChecked = settings?["convergence"]?.GetValue<bool>() != false;
-            convergence.Visibility = actions.Visibility = Visible(settings is not null && on.IsChecked == true);
+            convergence.IsEnabled = settings is not null && on.IsChecked == true;
             AutomationProperties.SetHelpText(on, session.AppProblem.Length > 0 ? session.AppProblem : settings is null ? Loc.Get("ReadingSettingsFromTheHeadset")
                 : Loc.Get("EyeSwapWhileTracking"));
         }

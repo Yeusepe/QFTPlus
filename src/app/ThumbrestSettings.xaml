@@ -16,6 +16,7 @@
    <StackPanel x:Name="Swipe"/>
    <StackPanel x:Name="Mouse"/>
   </StackPanel>
-  <TextBlock x:Name="Status" FontSize="{DynamicResource Font13}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+  <!-- The Settings page collapses empty text. Keep this line, so the first message does not move the page. -->
+  <TextBlock x:Name="Status" Visibility="Visible" FontSize="{DynamicResource Font13}" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
  </StackPanel>
 </UserControl>
