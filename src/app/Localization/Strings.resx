@@ -880,11 +880,17 @@
   <data name="MouthShapes" xml:space="preserve">
     <value>Mouth shapes</value>
   </data>
+  <data name="ListeningVRChatControls" xml:space="preserve">
+    <value>Listening. This avatar uses VRChat face tracking, so VRChat controls its lip sync.</value>
+  </data>
   <data name="ListeningNoAvatarParameters" xml:space="preserve">
     <value>Listening, but your current avatar has no lip sync parameters.</value>
   </data>
   <data name="AvatarParametersFound" xml:space="preserve">
     <value>Your current avatar has {0} of them.</value>
+  </data>
+  <data name="AvatarParametersVRChat" xml:space="preserve">
+    <value>This avatar uses VRChat face tracking, so VRChat controls its lip sync. The QFT+ lip sync settings do not change it.</value>
   </data>
   <data name="AvatarParametersNone" xml:space="preserve">
     <value>Your current avatar has none of them.</value>
@@ -903,6 +909,9 @@
   </data>
   <data name="AvatarShortUnknown" xml:space="preserve">
     <value>Waiting for VRChat</value>
+  </data>
+  <data name="AvatarShortVRChat" xml:space="preserve">
+    <value>VRChat controls lip sync</value>
   </data>
   <data name="AvatarShortNone" xml:space="preserve">
     <value>No lip sync parameters on your avatar</value>

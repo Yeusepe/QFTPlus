@@ -79,7 +79,7 @@ internal sealed class LipSync : IDisposable
     {
         get => capture is HeadsetMicrophone { Connected: false } ? Loc.Get("HeadsetMicrophoneWaiting")
             : !Active(Environment.TickCount64) ? status
-            : Matched == 0 ? Loc.Get("ListeningNoAvatarParameters") : Loc.Format("ListeningDelay", LatencyMs);
+            : VRChatControls ? Loc.Get("ListeningVRChatControls") : Matched == 0 ? Loc.Get("ListeningNoAvatarParameters") : Loc.Format("ListeningDelay", LatencyMs);
         private set => status = value;
     }
     string status = Loc.Get("LipSyncOff");
@@ -115,6 +115,8 @@ internal sealed class LipSync : IDisposable
     long refreshed;
     bool activeSent;
     internal int? Matched { get; private set; }
+    bool nativeFace;
+    internal bool VRChatControls => nativeFace && Matched == 0;
 
     internal static readonly string[] DefaultPrefixes = ["FT/v2/", "v2/"];
 
@@ -140,11 +142,15 @@ internal sealed class LipSync : IDisposable
         if (settings.Enabled && queryPort != 0 && Environment.TickCount64 >= avatarAt)
         {
             avatarAt = Environment.TickCount64 + 3_000;
-            var found = VRChatOsc.AvatarParameters(queryPort);
+            var worn = VRChatOsc.Avatar(queryPort);
+            var found = worn?.Parameters;
             if (found is null) (queryPort, discoverAt) = (0, Math.Min(discoverAt, Environment.TickCount64 + 5_000));
             lock (sync)
+            {
+                nativeFace = worn?.NativeFace == true;
                 if (found is null != avatar is null || found is not null && !found.SetEquals(avatar!))
                     (avatar, refreshed) = (found, 0);
+            }
         }
         lock (sync)
             if (activeSent && !Active(Environment.TickCount64))

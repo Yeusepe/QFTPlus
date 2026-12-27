@@ -59,20 +59,25 @@ internal static class VRChatOsc
         return (osc, query);
     }
 
-    internal static HashSet<string>? AvatarParameters(int queryPort)
+    // An avatar set up for VRChat's own face tracking gets its mouth shapes from VRChat, and no OSC address accepts them.
+    internal static (HashSet<string> Parameters, bool NativeFace)? Avatar(int queryPort)
     {
         try
         {
             var names = new HashSet<string>();
+            var nativeFace = false;
             void Walk(JsonNode? node)
             {
                 if (node is not JsonObject item) return;
-                if (item["TYPE"] is not null && item["FULL_PATH"]?.GetValue<string>() is { } path && path.StartsWith("/avatar/parameters/"))
-                    names.Add(path["/avatar/parameters/".Length..]);
+                if (item["TYPE"] is not null && item["FULL_PATH"]?.GetValue<string>() is { } path)
+                {
+                    if (path.StartsWith("/avatar/parameters/")) names.Add(path["/avatar/parameters/".Length..]);
+                    else if (path == "/avatar/avatarfullfacetracking") nativeFace = item["VALUE"] is JsonArray { Count: > 0 } value && value[0] is JsonValue on && on.TryGetValue(out bool full) && full;
+                }
                 if (item["CONTENTS"] is JsonObject contents) foreach (var (_, child) in contents) Walk(child);
             }
             Walk(JsonNode.Parse(Http.GetStringAsync($"http://127.0.0.1:{queryPort}/avatar").GetAwaiter().GetResult()));
-            return names;
+            return (names, nativeFace);
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException) { return null; }
     }

@@ -105,6 +105,7 @@ public partial class StudioWindow
         string AvatarStatus() => lipSync.Matched switch
         {
             null => Loc.Get("AvatarParametersUnknown"),
+            0 when lipSync.VRChatControls => Loc.Get("AvatarParametersVRChat"),
             0 => Loc.Get("AvatarParametersNone"),
             var count => Loc.Format("AvatarParametersFound", count),
         };
@@ -169,17 +170,19 @@ public partial class StudioWindow
             string Avatar() => lipSync.Matched switch
             {
                 null => Loc.Get("AvatarShortUnknown"),
+                0 when lipSync.VRChatControls => Loc.Get("AvatarShortVRChat"),
                 0 => Loc.Get("AvatarShortNone"),
                 var count => Loc.Format("AvatarShortFound", count),
             };
             var shown = Avatar();
-            ShowRow(output, shown, lipSync.Matched == 0);
+            bool Problem() => lipSync.Matched == 0 && !lipSync.VRChatControls;
+            ShowRow(output, shown, Problem());
             status.Text = lipSync.Status;
             live.Add(() =>
             {
                 level.Value = Math.Clamp(lipSync.Level, -60, 0);
                 if (status.Text != lipSync.Status) status.Text = lipSync.Status;
-                if (Avatar() is var now && now != shown) ShowRow(output, shown = now, lipSync.Matched == 0);
+                if (Avatar() is var now && now != shown) ShowRow(output, shown = now, Problem());
             });
         }
 

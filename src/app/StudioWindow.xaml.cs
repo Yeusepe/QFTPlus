@@ -633,6 +633,7 @@ public partial class StudioWindow : Ui.FluentWindow
             var (value, problem) = !lipSync.Enabled ? (Loc.Get("Off"), false) : !lipSync.Listening ? (Loc.Get("CouldnTStart"), true) : lipSync.Matched switch
             {
                 null => (Loc.Get("AvatarShortUnknown"), false),
+                0 when lipSync.VRChatControls => (Loc.Get("AvatarShortVRChat"), false),
                 0 => (Loc.Get("AvatarShortNone"), true),
                 var count => (Loc.Format("AvatarShortFound", count), false),
             };
