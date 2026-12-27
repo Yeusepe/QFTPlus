@@ -28,6 +28,8 @@ final class OscOutput implements AutoCloseable {
     private static final String[] PREFIXES = {"FT/v2/", "v2/"};
     private static final int[] BITS = {1, 2, 4, 8, 16, 32, 64, 128};
     private final AvatarParameters avatar;
+    private java.util.Set<String> probeNames = java.util.Set.of();
+    private long probeLowAt, probeEndAt;
     private static final class Target {
         final byte[] value, negative; final byte[][] bits;
         float sent = Float.NaN; int sentSteps = -1, sentSign = -1;
@@ -79,6 +81,19 @@ final class OscOutput implements AutoCloseable {
         byte[] address = string(path);
         if (bytes.size() + address.length + 12 > 1200) { flush(); begin(); }
         out.writeInt(address.length + 8); out.write(address); out.write(string(",f")); out.writeFloat(value);
+    }
+    private void probe(boolean high) throws IOException {
+        begin();
+        for (String name : probeNames) for (String prefix : PREFIXES) {
+            write(path(prefix + name), FLOAT, true, high ? 1 : 0);
+            for (int bit : BITS) write(path(prefix + name + bit), high ? TRUE : FALSE, false, 0);
+            write(path(prefix + name + "Negative"), high ? TRUE : FALSE, false, 0);
+        }
+        flush();
+    }
+    private void endHigh(long now) throws IOException {
+        probe(false); targets.clear();
+        probeLowAt = 0; probeEndAt = now + 600_000_000L;
     }
     private Target[] targets(String name, boolean learned) {
         Target[] found = targets.get(name);
@@ -153,6 +168,15 @@ final class OscOutput implements AutoCloseable {
             }
             nativeFaceActive = nativeEnabled;
             sendNs += System.nanoTime() - faceAt;
+            if (avatar != null && probeLowAt == 0 && probeEndAt == 0 && avatar.beginProbe()) {
+                probeNames = new java.util.LinkedHashSet<>(values.keySet());
+                probe(true); probeLowAt = now + 350_000_000L;
+            }
+            if (probeLowAt != 0) {
+                if (now < probeLowAt) return;
+                endHigh(now);
+            }
+            if (probeEndAt != 0 && now >= probeEndAt) { avatar.endProbe(); probeEndAt = 0; }
             java.util.Map<String, Character> layout = avatar == null ? null : avatar.present;
             if (layout != targetsFor) { targets.clear(); targetsFor = layout; }
             boolean learned = layout != null;
@@ -188,6 +212,7 @@ final class OscOutput implements AutoCloseable {
         flush();
     }
     void idle() throws IOException {
+        if (probeLowAt != 0) endHigh(System.nanoTime());
         begin();
         if (vrchat) {
             active(false, false);

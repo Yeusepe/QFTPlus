@@ -20,6 +20,7 @@ final class AvatarParameters implements AutoCloseable {
     volatile byte[] watch; volatile int watchBits; volatile long watchSent;
     long echoTotal; int echoCount;
     private static final byte[] CHANGE = "/avatar/change\0".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PARAMETERS = "/avatar/parameters/".getBytes(StandardCharsets.US_ASCII);
     private final NsdManager nsd;
     private final DatagramSocket osc;
     private final ServerSocket http;
@@ -31,7 +32,10 @@ final class AvatarParameters implements AutoCloseable {
     private final OscDiscovery discovery;
     private String queryHost, avatarId = "";
     private int queryPort, generation;
-    private long queryAfter;
+    private long queryAfter, probeAfter = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    private boolean heard, probed, probedHeard, fromProbe;
+    private Map<InetAddress, Map<String, Character>> echoes;
+    private InetAddress sender;
     private volatile boolean closed;
 
     AvatarParameters(Context context, InetAddress vrchat, int port) throws IOException {
@@ -64,13 +68,38 @@ final class AvatarParameters implements AutoCloseable {
         int port = selected == null ? 0 : selected.queryPort;
         if (port == queryPort && java.util.Objects.equals(host, queryHost)) return;
         queryHost = host; queryPort = port;
-        present = null; generation++; queryAfter = 0;
+        generation++; queryAfter = 0;
+        if (present != null && !fromProbe) forget(TimeUnit.SECONDS.toNanos(3));
+    }
+    private void forget(long probeDelay) {
+        present = null; echoes = null; probed = fromProbe = false;
+        probeAfter = System.nanoTime() + probeDelay;
+    }
+    // VRChat can advertise its parameter list on 127.0.0.1, which the headset cannot reach from another device.
+    // The replies to test values then show which parameters the avatar has.
+    synchronized boolean beginProbe() {
+        if (closed || present != null || System.nanoTime() < probeAfter || probed && (probedHeard || !heard)) return false;
+        probed = true; probedHeard = heard; echoes = new HashMap<>();
+        return true;
+    }
+    synchronized void endProbe() {
+        Map<InetAddress, Map<String, Character>> received = echoes;
+        echoes = null;
+        if (closed || received == null || present != null) return;
+        // A PC with two network adapters can reply from an address other than the saved one.
+        InetAddress from = destination;
+        if (!received.containsKey(from)) for (Map.Entry<InetAddress, Map<String, Character>> e : received.entrySet())
+            if (!received.containsKey(from) || e.getValue().size() > received.get(from).size()) from = e.getKey();
+        Map<String, Character> parameters = received.get(from);
+        if (parameters == null) { android.util.Log.i("QFT", "No face parameter replies; sending defaults"); return; }
+        sender = from; present = java.util.Collections.unmodifiableMap(parameters); fromProbe = true;
+        android.util.Log.i("QFT", "Face parameters found from replies: " + parameters.size());
     }
     private void query() {
         String host, expectedAvatar; int port, revision;
         synchronized (this) {
             if (closed || queryHost == null || System.nanoTime() < queryAfter) return;
-            host = queryHost; port = queryPort; revision = generation; expectedAvatar = present == null ? avatarId : "";
+            host = queryHost; port = queryPort; revision = generation; expectedAvatar = present == null || fromProbe ? avatarId : "";
             queryAfter = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         }
         HttpURLConnection connection = null;
@@ -88,6 +117,7 @@ final class AvatarParameters implements AutoCloseable {
                 // An avatar change can arrive while the previous HTTP response is in flight.
                 if (closed || revision != generation || !expectedAvatar.isEmpty() && !expectedAvatar.equals(receivedAvatar)) return;
                 if (!receivedAvatar.isEmpty()) avatarId = receivedAvatar;
+                fromProbe = false;
                 if (!parameters.equals(present)) {
                     present = parameters;
                     android.util.Log.i("QFT", "OSCQuery writable face parameters: " + parameters.size());
@@ -110,15 +140,16 @@ final class AvatarParameters implements AutoCloseable {
     }
     private static void collect(JSONObject node, Map<String, Character> parameters) {
         String path = node.optString("FULL_PATH"), type = node.optString("TYPE");
-        if ((node.optInt("ACCESS", 0) & 2) != 0 &&
-            (path.startsWith("/avatar/parameters/FT/v2/") || path.startsWith("/avatar/parameters/v2/")) &&
-            (type.equals("f") || type.equals("T") || type.equals("F")))
-            parameters.put(path.substring(19), type.equals("F") ? 'T' : type.charAt(0));
+        if ((node.optInt("ACCESS", 0) & 2) != 0 && type.length() == 1) add(parameters, path, type.charAt(0));
         JSONObject children = node.optJSONObject("CONTENTS");
         if (children != null) for (java.util.Iterator<String> keys = children.keys(); keys.hasNext();) {
             JSONObject child = children.optJSONObject(keys.next());
             if (child != null) collect(child, parameters);
         }
+    }
+    private static void add(Map<String, Character> parameters, String path, char type) {
+        if ((path.startsWith("/avatar/parameters/FT/v2/") || path.startsWith("/avatar/parameters/v2/")) && (type == 'f' || type == 'T' || type == 'F'))
+            parameters.put(path.substring(PARAMETERS.length), type == 'F' ? 'T' : type);
     }
     private static String queryAvatar(JSONObject root) {
         JSONObject contents = root.optJSONObject("CONTENTS");
@@ -154,19 +185,30 @@ final class AvatarParameters implements AutoCloseable {
         DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
         while (!closed) try {
             packet.setLength(buffer.length); osc.receive(packet);
-            if (!packet.getAddress().equals(destination)) continue;
-            read(buffer, 0, packet.getLength());
+            read(buffer, 0, packet.getLength(), packet.getAddress());
         } catch (IOException | RuntimeException ignored) { }
     }
-    private void read(byte[] b, int at, int length) {
+    private void read(byte[] b, int at, int length, InetAddress from) {
         if (length >= 16 && b[at] == '#') {
             for (int i = at + 16; i + 4 <= at + length; ) {
                 int size = big(b, i);
                 if (size <= 0 || size > at + length - i - 4) return;
-                read(b, i + 4, size); i += 4 + size;
+                read(b, i + 4, size, from); i += 4 + size;
             }
             return;
         }
+        boolean known;
+        synchronized (this) {
+            heard = true;
+            known = from.equals(destination) || from.equals(sender);
+            if (echoes != null && length > PARAMETERS.length && starts(b, at, PARAMETERS)) {
+                int pathEnd = end(b, at, length), tagAt = ((pathEnd + 4) & ~3) + 1;
+                Map<String, Character> replies = echoes.getOrDefault(from, new HashMap<>());
+                if (tagAt < at + length) add(replies, new String(b, at, pathEnd - at, StandardCharsets.US_ASCII), (char)b[tagAt]);
+                if (!replies.isEmpty()) echoes.put(from, replies);
+            }
+        }
+        if (!known) return;
         byte[] w = watch;
         if (w != null && length >= w.length + 8 && starts(b, at, w) && b[at + w.length] == ',' && b[at + w.length + 1] == 'f'
                 && big(b, at + w.length + 4) == watchBits) {
@@ -182,8 +224,10 @@ final class AvatarParameters implements AutoCloseable {
             int valueEnd = end(b, valueAt, at + length - valueAt);
             String id = new String(b, valueAt, valueEnd - valueAt, StandardCharsets.US_ASCII);
             synchronized (this) {
-                if (!id.equals(avatarId)) {
-                    avatarId = id; generation++; present = null;
+                // Replies describe the avatar as it was, so an avatar that reloads must be tested again.
+                if (!id.equals(avatarId) || present == null || fromProbe) {
+                    avatarId = id; generation++;
+                    forget(TimeUnit.MILLISECONDS.toNanos(queryHost == null ? 1500 : 5000));
                     queryAfter = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
                     watch = null;
                 }
