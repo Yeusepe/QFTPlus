@@ -19,6 +19,9 @@ public partial class StudioWindow
     HeadsetHero? journey;
     Grid? journeyStage;
     const int StepCount = 5;
+    const double PictureHeight = 210, SmallPicture = 120, SmallestPicture = 78;
+    double onboardingRoom;
+    bool onboardingCompact;
 
     sealed class Spring(double response, double damping, double settle) : EasingFunctionBase
     {
@@ -51,6 +54,42 @@ public partial class StudioWindow
     }
 
     internal void ShowOnboarding() => Onboard(0);
+
+    void OnboardingContentChanged(object sender, SizeChangedEventArgs e) => FitOnboarding();
+
+    void ResetOnboardingSize(bool compact)
+    {
+        onboardingCompact = compact;
+        OnboardingPicture.Height = PictureHeight;
+        OnboardingCard.Width = compact ? Math.Min(700, Onboarding.ActualWidth - 48) : 560;
+        OnboardingContent.Margin = compact ? new(44, 16, 44, 8) : new(44, 24, 44, 12);
+        OnboardingSteps.Margin = new(0, 0, 0, compact ? 16 : 24);
+        OnboardingAbout.Margin = new(0, 0, 0, compact ? 16 : 24);
+        OnboardingButtons.Margin = compact ? new(44, 12, 44, 12) : new(44, 16, 44, 28);
+    }
+
+    // The picture gives its space to the text. It grows back only when the window changes, so it stays still between steps.
+    void FitOnboarding()
+    {
+        if (!Onboarding.IsVisible || Onboarding.ActualHeight == 0) return;
+        var room = Math.Max(420, Onboarding.ActualHeight - 56);
+        if (room != onboardingRoom)
+        {
+            var narrower = onboardingCompact;
+            onboardingRoom = OnboardingCard.MaxHeight = room;
+            ResetOnboardingSize(false);
+            if (narrower) return; // The new width changes the content size, which calls this again.
+        }
+        double Over() => OnboardingContent.DesiredSize.Height + OnboardingButtons.DesiredSize.Height + OnboardingPicture.Height + 2 - room;
+        var over = Over();
+        if (over > 0 && !onboardingCompact && OnboardingPicture.Height - over < SmallPicture)
+        {
+            ResetOnboardingSize(true);
+            return;
+        }
+        if (over > 0) OnboardingPicture.Height = Math.Max(SmallestPicture, OnboardingPicture.Height - over);
+        OnboardingScroll.VerticalScrollBarVisibility = Over() > .5 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+    }
 
     void OnboardingBackClick(object sender, RoutedEventArgs e) => onboardingBackAction?.Invoke();
 
@@ -127,7 +166,6 @@ public partial class StudioWindow
         AutomationProperties.SetName(OnboardingSteps, Loc.Format("StepOfSteps", step + 1, StepCount));
         onboardingRefresh = null;
         OnboardingBack.Icon = Symbols.Icon("chevron_left", (Brush)FindResource("Ink"), 22);
-        OnboardingCard.MaxHeight = Math.Max(420, ((FrameworkElement)Content).ActualHeight - 56);
         void Back(Action? action) => (OnboardingBack.Visibility, onboardingBackAction) = (Visible(action is not null), action);
         void Secondary(string title, Action action) => (OnboardingSecondary.Content, onboardingSecondaryAction) = (title, action);
         Ui.Button Primary(string title, Action action)
@@ -141,7 +179,7 @@ public partial class StudioWindow
         Secondary(Loc.Get("SetUpLater"), CloseOnboarding);
 
         journey ??= new HeadsetHero(200) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Hands = true, Journey = true };
-        journeyStage ??= Stage(journey);
+        journeyStage ??= Stage(new Viewbox { Child = journey, StretchDirection = StretchDirection.DownOnly });
         void Hero(FrameworkElement art)
         {
             if (OnboardingHero.Child == art) return;
@@ -155,6 +193,7 @@ public partial class StudioWindow
         void Show(string title, string about, UIElement? body = null)
         {
             (OnboardingTitle.Text, OnboardingAbout.Text, OnboardingBody.Content) = (title, about, body);
+            OnboardingAbout.Visibility = Visibility.Visible;
             AutomationProperties.SetName(OnboardingCard, title);
         }
         SetupService.Headset? Connected() => headsets.Where(q => q.State == "device")
@@ -200,7 +239,8 @@ public partial class StudioWindow
                     .Select(tip => { var line = Muted("• " + Loc.Get(tip)); line.Margin = new(0, 0, 0, 4); return (UIElement)line; })]);
                 tips.Visibility = Visibility.Collapsed;
                 var help = new Ui.Button { Content = Loc.Get("CanTFindYourHeadset"), Appearance = Ui.ControlAppearance.Transparent, BorderThickness = new(0), HorizontalAlignment = HorizontalAlignment.Center };
-                help.Click += (_, _) => (tips.Visibility, help.Visibility) = (Visibility.Visible, Visibility.Collapsed);
+                // The tips repeat the instructions, so they take their place.
+                help.Click += (_, _) => (tips.Visibility, help.Visibility, OnboardingAbout.Visibility) = (Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed);
                 Show(Loc.Get("ConnectYourQuestPro"), Loc.Get("OnboardingConnectAbout"), Stack(status, help, tips));
                 var next = Primary(Loc.Get("Continue"), () => Go(2));
                 void Refresh()
@@ -333,6 +373,9 @@ public partial class StudioWindow
                 break;
             }
         }
+        OnboardingCard.UpdateLayout();
+        FitOnboarding();
+        OnboardingCard.UpdateLayout();
         if (before > 0)
         {
             OnboardingCard.BeginAnimation(HeightProperty, null);
@@ -367,7 +410,7 @@ public partial class StudioWindow
             2 => [(-37, 6, 88), (46, -6, 70)],
             _ => [(-44, -22, 84), (34, -22, 64), (4, 35, 58), (61, 32, 50)]
         };
-        var canvas = new Grid();
+        var canvas = new Grid { Width = 190, Height = 144 };
         var discs = new List<(Ellipse Disc, Ellipse Ring, Grid Bubble, string Icon, double Size)>();
         for (var i = 0; i < items.Length; i++)
         {
@@ -388,7 +431,7 @@ public partial class StudioWindow
         }
         var shown = new bool?[items.Length];
         var first = true;
-        return (canvas, states =>
+        return (new Viewbox { Child = canvas, StretchDirection = StretchDirection.DownOnly }, states =>
         {
             var attention = Array.IndexOf(states, false);
             for (var i = 0; i < discs.Count; i++)
